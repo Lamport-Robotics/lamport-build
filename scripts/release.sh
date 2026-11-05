@@ -92,6 +92,8 @@ if [ -n "${SPARKLE_BIN:-}" ] && [ -n "${SPARKLE_KEY:-}" ]; then
   "$SPARKLE_BIN/generate_appcast" --ed-key-file "$SPARKLE_KEY" --download-url-prefix https://lamport.si/mac/ --embed-release-notes --maximum-versions 10 "$UPD"
   cp "$UPD/appcast.xml" "$ZIP" "$OUT" "$PUB/"
   printf '{ "version": "%s", "url": "https://lamport.si/mac/%s", "notes": "%s" }\n' "$VERSION" "$(basename "$OUT")" "Lamport Build $VERSION. Updates install by themselves from here on." > "$PUB/latest.json"
+  # https://lamport.si/mac points here; rsync -a carries the symlink
+  ln -sfn "$(basename "$OUT")" "$PUB/Lamport-Build.dmg"
   ls -la "$PUB"
 else
   ls -la "$OUT" "$ZIP"
