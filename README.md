@@ -28,8 +28,18 @@ Robotics, puts it in /Applications and opens it; updates arrive inside the app. 
   from the panel or put it back the way git has it.
 - **Files.** The folder's tree and a read-only view of any file, coloured by language.
 - **Terminal.** A real shell in the folder, kept alive while you switch sessions.
-- **Composer.** `@` mentions a file, `/` runs one of the engine's commands, a dropped file is
-  mentioned. Answers render tables, lists, links and coloured code.
+- **Preview.** A browser beside the conversation. Start the project's dev server from the panel
+  or open any local address a command printed. Console errors go back to the agent in one press.
+- **Pull request.** The branch's PR from the `gh` CLI: checks, conflicts, review state. Failing
+  logs and review comments become a drafted prompt. Nothing is pushed for you.
+- **Connectors.** MCP servers, from a short list or your own URL or command, with sign-in where a
+  server asks for it.
+- **Subagents.** The main agent hands side work to subagents and their steps show live under the
+  call. Write your own, read-only if you like, and name one with `@`.
+- **Memory.** Notes the agent starts every session with, per project and for every project, kept
+  in plain `AGENTS.md` files. A line starting with `#` adds one.
+- **Composer.** `@` mentions a file or a subagent, `/` runs one of the engine's commands, a dropped
+  file is mentioned. Answers render tables, lists, links and coloured code.
 - **⌘K.** A palette for sessions, models, permissions, panels and commands. `⌘/` lists every
   shortcut.
 - **Sessions.** Per folder, searchable by content, with fork and compact.
@@ -50,8 +60,9 @@ tools, the update feed.
 The coding engine is built separately and goes in `engine/` (`lamport-engine` + `engine.json`); it is not
 in this repo. Without it the app opens but can't run sessions.
 
-For development the app takes `--folder <path>`, `--session <id>`, `--side diff|files|terminal`,
-`--prompt "<text>"`, `--api <url>` and `--engine <dir>`.
+For development the app takes `--folder <path>`, `--session <id>`,
+`--side diff|files|terminal|preview|pr`, `--customize connectors|agents|memory`, `--prompt "<text>"`,
+`--api <url>`, `--engine <dir>` and `--no-keychain`.
 
 The engine is a rebranded build of an MIT-licensed open-source coding agent. Its license and the licenses
 of everything bundled with it are in `Resources/THIRD_PARTY_NOTICES`. The Manrope face is bundled under the

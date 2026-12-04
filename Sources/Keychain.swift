@@ -9,8 +9,11 @@ import Security
 enum Keychain {
     private static let service = "si.lamport.build"
     private static let label = "Lamport Build"
+    /// development runs pass --no-keychain, so a build that is not the installed one never asks for the login keychain
+    private static let off = CommandLine.arguments.contains("--no-keychain")
 
     static func set(_ value: String, for key: String) {
+        if off { return }
         let data = Data(value.utf8)
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
         SecItemDelete(q as CFDictionary)
@@ -23,6 +26,7 @@ enum Keychain {
     }
 
     static func get(_ key: String) -> String? {
+        if off { return nil }
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var out: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data, let s = String(data: d, encoding: .utf8) else { return nil }
@@ -32,6 +36,7 @@ enum Keychain {
     }
 
     static func delete(_ key: String) {
+        if off { return }
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
         SecItemDelete(q as CFDictionary)
         UserDefaults.standard.removeObject(forKey: "keychain.open." + key)
