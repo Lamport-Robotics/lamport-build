@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// the window: sessions on the left, the conversation in the middle, diff, files and terminal on the right
+/// the window: sessions on the left, the conversation in the middle, diff, files, terminal, preview and pull request on the right
 struct Desk: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var engine: Engine
@@ -39,6 +39,19 @@ struct Desk: View {
         }
         .overlay { if store.palette { Palette() } }
         .sheet(isPresented: $store.shortcuts) { ShortcutsSheet() }
+        .overlay {
+            if store.customize != nil {
+                ZStack {
+                    Color.black.opacity(0.5).ignoresSafeArea().contentShape(Rectangle()).onTapGesture { store.customize = nil }
+                    Customize()
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.line2))
+                        .shadow(color: .black.opacity(0.55), radius: 44, y: 20)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: store.customize != nil)
         .animation(.easeOut(duration: 0.18), value: store.toast)
         .animation(.easeOut(duration: 0.18), value: store.sideOpen)
         .animation(.easeOut(duration: 0.12), value: store.palette)
@@ -120,7 +133,8 @@ struct Sidebar: View {
             Rectangle().fill(Theme.line).frame(height: 1)
             Account().padding(.horizontal, 8).padding(.top, 10)
             HStack(spacing: 4) {
-                Button { store.pickFolder() } label: { Row(icon: "folder.badge.plus", title: "Open folder…", hint: "⌘O") }.buttonStyle(Flat(pad: 8))
+                Button { store.pickFolder() } label: { Row(icon: "folder.badge.plus", title: "Open folder…").lineLimit(1) }.buttonStyle(Flat(pad: 8)).help("Open folder  ⌘O")
+                Button { store.customize = .connectors } label: { Image(systemName: "slider.horizontal.3").font(.system(size: 12)).foregroundStyle(Theme.mute).frame(width: 28, height: 28) }.buttonStyle(Flat(pad: 0)).help("Connectors, agents and memory  ⇧⌘,")
                 Button { store.palette = true } label: { Image(systemName: "command").font(.system(size: 12)).foregroundStyle(Theme.mute).frame(width: 28, height: 28) }.buttonStyle(Flat(pad: 0)).help("Commands  ⌘K")
                 SettingsLink { Image(systemName: "gearshape").font(.system(size: 12.5)).foregroundStyle(Theme.mute).frame(width: 28, height: 28) }.buttonStyle(Flat(pad: 0)).help("Settings  ⌘,")
             }
@@ -301,7 +315,7 @@ struct ProjectSection: View {
                 }
                 ForEach(showAll ? rows : Array(rows.prefix(8))) { r in
                     Button { store.open(r.id) } label: {
-                        SessionItem(title: r.title, sub: ago(r.updated), selected: store.current == r.id, busy: store.busy.contains(r.id), ask: store.asks.contains { $0.sessionID == r.id })
+                        SessionItem(title: r.title, sub: ago(r.updated), selected: store.current == r.id || (store.current.map { store.root(of: $0) == r.id } ?? false), busy: store.busy.contains(r.id), ask: store.asks(under: r.id))
                     }
                     .buttonStyle(Quiet())
                     .contextMenu {
@@ -378,6 +392,11 @@ struct Palette: View {
             Action(id: "diff", title: "Show diff", detail: nil, icon: "plusminus", keys: "⇧⌘D") { store.sideTab = .diff; store.sideOpen = true },
             Action(id: "files", title: "Show files", detail: nil, icon: "doc.text", keys: "⇧⌘E") { store.sideTab = .files; store.sideOpen = true },
             Action(id: "term", title: "Show terminal", detail: nil, icon: "terminal", keys: "⌘J") { store.sideTab = .terminal; store.sideOpen = true },
+            Action(id: "preview", title: "Show preview", detail: nil, icon: "macwindow", keys: "⇧⌘P") { store.sideTab = .preview; store.sideOpen = true },
+            Action(id: "pr", title: "Show pull request", detail: store.pull.request.map { "#\($0.number)" }, icon: "pull", keys: "⇧⌘G") { store.sideTab = .pr; store.sideOpen = true },
+            Action(id: "connectors", title: "Connectors", detail: "give the agent more tools", icon: "point.3.connected.trianglepath.dotted", keys: "⇧⌘,") { store.customize = .connectors },
+            Action(id: "agents", title: "Agents", detail: "subagents the main agent hands work to", icon: "person.2", keys: nil) { store.customize = .agents },
+            Action(id: "memory", title: "Memory", detail: "notes the agent starts every session with", icon: "bookmark", keys: nil) { store.customize = .memory },
             Action(id: "side", title: store.sideOpen ? "Hide side panel" : "Show side panel", detail: nil, icon: "sidebar.right", keys: "⌥⌘B") { store.sideOpen.toggle() },
             Action(id: "sidebar", title: store.sidebar ? "Hide sidebar" : "Show sidebar", detail: nil, icon: "sidebar.left", keys: "⌘\\") { store.sidebar.toggle() },
         ]
@@ -392,6 +411,14 @@ struct Palette: View {
             out.append(Action(id: "finder", title: "Show folder in Finder", detail: Store.short(d), icon: "folder", keys: nil) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: d)]) })
             out.append(Action(id: "terminal-app", title: "Open folder in Terminal", detail: nil, icon: "apple.terminal", keys: nil) { store.openInTerminal(d) })
         }
+        if let d = store.directory, let cmd = Store.devCommand(in: d) {
+            if store.servers[d]?.running == true { out.append(Action(id: "server-stop", title: "Stop the dev server", detail: cmd, icon: "stop", keys: nil) { store.stopServer() }) }
+            else { out.append(Action(id: "server", title: "Start the dev server", detail: cmd, icon: "play", keys: nil) { store.sideTab = .preview; store.sideOpen = true; store.startServer() }) }
+        }
+        if let p = store.pull.request {
+            if !p.failed.isEmpty { out.append(Action(id: "fix-ci", title: "Fix the failing checks", detail: "#\(p.number)", icon: "wrench.and.screwdriver", keys: nil) { store.fixChecks() }) }
+            out.append(Action(id: "pr-open", title: "Open the pull request on GitHub", detail: "#\(p.number)", icon: "arrow.up.right", keys: nil) { if let u = URL(string: p.url) { NSWorkspace.shared.open(u) } })
+        }
         if !store.diffs.isEmpty { out.append(Action(id: "revert", title: "Revert all changes", detail: "\(store.diffs.count) files", icon: "arrow.uturn.backward", keys: nil) { store.revertAll() }) }
         out.append(Action(id: "keys", title: "Keyboard shortcuts", detail: nil, icon: "keyboard", keys: "⌘/") { store.shortcuts = true })
         out.append(Action(id: "settings", title: "Settings…", detail: nil, icon: "gearshape", keys: "⌘,") { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) })
@@ -402,7 +429,7 @@ struct Palette: View {
     }
     var shown: [Action] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        if q.isEmpty { return Array(actions.prefix(14)) }
+        if q.isEmpty { return Array(actions.filter { !["connectors", "agents", "memory", "preview", "pr"].contains($0.id) }.prefix(14)) }
         return actions.filter { $0.title.lowercased().contains(q) || ($0.detail?.lowercased().contains(q) ?? false) }.prefix(14).map { $0 }
     }
 
@@ -432,7 +459,7 @@ struct Palette: View {
                         ForEach(Array(list.enumerated()), id: \.element.id) { i, a in
                             Button { store.palette = false; a.run() } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: a.icon).font(.system(size: 12)).foregroundStyle(i == pick ? Theme.ink2 : Theme.dim).frame(width: 16)
+                                    Symbol(a.icon, size: 12).foregroundStyle(i == pick ? Theme.ink2 : Theme.dim).frame(width: 16)
                                     Text(a.title).font(a.title.hasPrefix("/") ? Theme.mono(12.5) : Theme.sans(13)).foregroundStyle(Theme.ink).lineLimit(1)
                                     if let d = a.detail { Text(d).font(Theme.sans(12)).foregroundStyle(Theme.mute).lineLimit(1) }
                                     Spacer()
@@ -471,9 +498,9 @@ struct ShortcutsSheet: View {
     @EnvironmentObject var store: Store
     let groups: [(String, [(String, String)])] = [
         ("Sessions", [("New session", "⌘N"), ("Open folder", "⌘O"), ("Commands", "⌘K"), ("Stop the agent", "esc"), ("Send", "↩"), ("New line", "⇧↩")]),
-        ("Composer", [("Mention a file", "@"), ("Run a command", "/"), ("Accept a suggestion", "⇥"), ("Allow an approval", "↩"), ("Deny an approval", "esc")]),
+        ("Composer", [("Mention a file or a subagent", "@"), ("Run a command", "/"), ("Remember a note", "#"), ("Accept a suggestion", "⇥"), ("Allow an approval", "↩"), ("Deny an approval", "esc")]),
         ("Permissions", [("Ask before edits", "⇧⌘1"), ("Edit automatically", "⇧⌘2"), ("Plan mode", "⇧⌘3"), ("Bypass permissions", "⇧⌘4")]),
-        ("Panels", [("Toggle sidebar", "⌘\\"), ("Toggle side panel", "⌥⌘B"), ("Diff", "⇧⌘D"), ("Files", "⇧⌘E"), ("Terminal", "⌘J"), ("Settings", "⌘,"), ("This list", "⌘/")]),
+        ("Panels", [("Toggle sidebar", "⌘\\"), ("Toggle side panel", "⌥⌘B"), ("Diff", "⇧⌘D"), ("Files", "⇧⌘E"), ("Terminal", "⌘J"), ("Preview", "⇧⌘P"), ("Pull request", "⇧⌘G"), ("Connectors, agents, memory", "⇧⌘,"), ("Settings", "⌘,"), ("This list", "⌘/")]),
     ]
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

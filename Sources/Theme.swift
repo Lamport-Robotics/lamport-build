@@ -105,6 +105,37 @@ struct Secondary: ButtonStyle {
 }
 
 /// a small rounded tag: a keyboard hint, a file status, a count
+/// a symbol by name, plus the one mark the system set draws too thin to read at these sizes: a pull request
+struct Symbol: View {
+    var name: String; var size: CGFloat; var weight: Font.Weight
+    init(_ name: String, size: CGFloat, weight: Font.Weight = .regular) { self.name = name; self.size = size; self.weight = weight }
+    var body: some View {
+        if name == "pull" {
+            PullMark().stroke(style: StrokeStyle(lineWidth: max(1, size * (weight == .light ? 0.065 : 0.095)), lineCap: .round, lineJoin: .round))
+                .frame(width: size * 1.12, height: size * 1.12)
+        } else {
+            Image(systemName: name).font(.system(size: size, weight: weight))
+        }
+    }
+}
+
+/// two commits on one line, a third on another, and the arrow that asks to bring it over
+struct PullMark: Shape {
+    func path(in r: CGRect) -> Path {
+        let u = min(r.width, r.height) / 16
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.midX + (x - 8) * u, y: r.midY + (y - 8) * u) }
+        var path = Path()
+        let rad = 1.9 * u
+        for c in [p(3.75, 3.4), p(3.75, 12.6), p(12.25, 12.6)] { path.addEllipse(in: CGRect(x: c.x - rad, y: c.y - rad, width: rad * 2, height: rad * 2)) }
+        path.move(to: p(3.75, 5.3)); path.addLine(to: p(3.75, 10.7))
+        path.move(to: p(12.25, 10.7)); path.addLine(to: p(12.25, 6.2))
+        path.addQuadCurve(to: p(9.7, 3.6), control: p(12.25, 3.6))
+        path.addLine(to: p(7.5, 3.6))
+        path.move(to: p(9.4, 1.5)); path.addLine(to: p(7.3, 3.6)); path.addLine(to: p(9.4, 5.7))
+        return path
+    }
+}
+
 struct Chip: View {
     var text: String; var color: Color = Theme.mute; var mono = false
     var body: some View {

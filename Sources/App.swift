@@ -36,6 +36,7 @@ struct DeskCommands: Commands {
             Button("Open Folder…") { store.pickFolder() }.keyboardShortcut("o")
             Divider()
             Button("Commands…") { store.palette.toggle() }.keyboardShortcut("k")
+            Button("Connectors, Agents and Memory…") { store.customize = store.customize == nil ? .connectors : nil }.keyboardShortcut(",", modifiers: [.command, .shift])
         }
         CommandMenu("Session") {
             Button("Stop") { store.stop() }.keyboardShortcut(".").disabled(!store.isBusy)
@@ -51,6 +52,10 @@ struct DeskCommands: Commands {
             Button("Diff") { store.sideOpen = true; store.sideTab = .diff }.keyboardShortcut("d", modifiers: [.command, .shift])
             Button("Files") { store.sideOpen = true; store.sideTab = .files }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Terminal") { store.sideOpen = true; store.sideTab = .terminal }.keyboardShortcut("j", modifiers: [.command])
+            Button("Preview") { store.sideOpen = true; store.sideTab = .preview }.keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Pull Request") { store.sideOpen = true; store.sideTab = .pr }.keyboardShortcut("g", modifiers: [.command, .shift])
+            Divider()
+            Button("Reload Preview") { if let d = store.directory { store.pages[d]?.reload() } }.keyboardShortcut("r", modifiers: [.command]).disabled(store.directory.flatMap { store.pages[$0]?.url } == nil)
         }
         CommandGroup(replacing: .help) {
             Button("Keyboard Shortcuts") { store.shortcuts = true }.keyboardShortcut("/", modifiers: [.command])

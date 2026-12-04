@@ -24,9 +24,15 @@ struct ToolCall: Identifiable {
     var input: [String: Any] = [:]
     var status: Status = .pending
     var output = ""
+    /// the session a subagent call runs in, once the engine has opened it
+    var child: String?
+    var isAgent: Bool { name == "subagent" || name == "task" }
+    /// which agent a subagent call hands the work to
+    var agent: String { ((input["agent"] ?? input["subagent_type"]) as? String) ?? "agent" }
 
     /// the one line that says what the call touches: the command, the path, the pattern; paths relative to the folder
     func subject(in root: String?) -> String {
+        if isAgent, let d = input["description"] as? String, !d.isEmpty { return d }
         for k in ["command", "path", "filePath", "file_path", "pattern", "query", "url", "description", "prompt"] {
             if let s = input[k] as? String, !s.isEmpty { return k.lowercased().contains("path") ? Store.short(s, root: root) : s.components(separatedBy: "\n").first ?? s }
         }
@@ -42,7 +48,7 @@ struct ToolCall: Identifiable {
         case "glob", "list", "ls": "List"
         case "webfetch", "fetch": "Fetch"
         case "websearch": "Web"
-        case "task": "Agent"
+        case "task", "subagent": agent.prefix(1).uppercased() + agent.dropFirst()
         case "todowrite", "todoread": "Todo"
         case "skill": "Skill"
         default: name.prefix(1).uppercased() + name.dropFirst()
@@ -56,7 +62,7 @@ struct ToolCall: Identifiable {
         case "read": "doc.text"
         case "grep", "glob", "list", "ls": "magnifyingglass"
         case "webfetch", "fetch", "websearch": "globe"
-        case "task": "person.2"
+        case "task", "subagent": "person.2"
         case "todowrite", "todoread": "checklist"
         default: "wrench"
         }
@@ -152,7 +158,7 @@ enum Mode: String, CaseIterable, Identifiable {
     }
 }
 
-enum SideTab: String, CaseIterable { case diff, files, terminal }
+enum SideTab: String, CaseIterable { case diff, files, terminal, preview, pr }
 
 /// a file or folder in the side panel's tree
 struct FileNode: Identifiable, Hashable {
@@ -216,6 +222,24 @@ final class Store: ObservableObject {
     @Published var draftText: String?
     @Published var onboarded = UserDefaults.standard.bool(forKey: "onboarded") { didSet { UserDefaults.standard.set(onboarded, forKey: "onboarded") } }
 
+    /// connectors, agents and memory: the sheet that sets up what the agent can reach and what it knows
+    @Published var customize: CustomizeTab?
+    @Published var connectors: [Connector] = []
+    /// the connector whose sign-in is waiting in the browser
+    @Published var authorizing: String?
+    var authRun = 0
+    @Published var agents: [AgentInfo] = []
+    /// the pull request for the folder's branch, and why there is none when there is none
+    @Published var pull: PullState = .unknown
+    /// dev servers the preview started, by folder
+    @Published var servers: [String: DevServer] = [:]
+    /// the page each folder's preview shows; the web views behind them stay alive across tabs
+    var pages: [String: WebPage] = [:]
+    /// where the engine keeps its global config; the notes for every project sit beside it
+    var configDir: URL?
+    var pullTask: Task<Void, Never>?
+    var pullFor: String?
+
     private var loaded: Set<String> = []
     private var searchTask: Task<Void, Never>?
 
@@ -232,7 +256,16 @@ final class Store: ObservableObject {
     }
     var currentRow: SessionRow? { sessions.first { $0.id == current } }
     var currentMessages: [Message] { current.flatMap { messages[$0] } ?? [] }
-    var currentAsks: [PermissionAsk] { asks.filter { $0.sessionID == current } }
+    var currentAsks: [PermissionAsk] { asks.filter { root(of: $0.sessionID) == current || $0.sessionID == current } }
+    /// the session a person opened, walking up from a subagent's own session
+    func root(of sid: String) -> String {
+        var id = sid
+        for _ in 0..<6 { guard let p = sessions.first(where: { $0.id == id })?.parentID else { break }; id = p }
+        return id
+    }
+    func asks(under sid: String) -> Bool { asks.contains { $0.sessionID == sid || root(of: $0.sessionID) == sid } }
+    /// the subagents working for a session right now
+    func running(under sid: String) -> Int { busy.filter { $0 != sid && root(of: $0) == sid }.count }
     var isBusy: Bool { current.map { busy.contains($0) } ?? false }
     var query: String { search.trimmingCharacters(in: .whitespaces).lowercased() }
     func rows(for p: Project) -> [SessionRow] {
@@ -252,14 +285,19 @@ final class Store: ObservableObject {
         await engine.start()
         guard engine.state == .ready else { return }
         Task { await listen() }
+        configDir = await configFolder()
+        await pinMemoryGuide()
         await connectLamport()
         await loadModels()
         await loadSessions()
+        Task { await loadConnectors(); await loadAgents() }
+        watchPull()
         if current == nil, draftProject == nil { draftProject = projects.first?.path }
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--session"), i + 1 < args.count, sessions.contains(where: { $0.id == args[i + 1] }) { open(args[i + 1]) }
         if let i = args.firstIndex(of: "--side"), i + 1 < args.count, let t = SideTab(rawValue: args[i + 1]) { sideTab = t; sideOpen = true }
         if let i = args.firstIndex(of: "--file"), i + 1 < args.count { preview = args[i + 1]; sideTab = .files; sideOpen = true }
+        if let i = args.firstIndex(of: "--customize"), i + 1 < args.count { customize = CustomizeTab(rawValue: args[i + 1]) }
         await refreshSide()
         if let i = CommandLine.arguments.firstIndex(of: "--prompt"), i + 1 < CommandLine.arguments.count { await send(CommandLine.arguments[i + 1]) }
     }
@@ -423,6 +461,7 @@ final class Store: ObservableObject {
                         default: t.status = .pending
                         }
                         t.output = Store.text(st["content"]) + Store.errorText(st["error"])
+                        t.child = (st["metadata"] as? [String: Any])?["sessionID"] as? String
                         msg.blocks.append(.tool(t))
                     default: break
                     }
@@ -458,6 +497,19 @@ final class Store: ObservableObject {
         return out
     }
 
+    /// agents the message names with @name, so the engine hands them the work
+    private func mentions(in text: String) -> [[String: Any]] {
+        var out: [[String: Any]] = []
+        let ns = text as NSString
+        guard let re = try? NSRegularExpression(pattern: #"(?<![\w/])@([\w\-]+)(?![\w./])"#) else { return [] }
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let name = ns.substring(with: m.range(at: 1))
+            guard agents.contains(where: { $0.id == name && $0.mode != "primary" }) else { continue }
+            out.append(["name": name, "mention": ["start": m.range.location, "end": m.range.location + m.range.length, "text": ns.substring(with: m.range)]])
+        }
+        return out
+    }
+
     func send(_ raw: String) async {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, engine.state == .ready else { return }
@@ -489,6 +541,7 @@ final class Store: ObservableObject {
             } else {
                 var body: [String: Any] = ["text": text]
                 if let dir = directory { let files = attachments(in: text, root: dir); if !files.isEmpty { body["files"] = files } }
+                let named = mentions(in: text); if !named.isEmpty { body["agents"] = named }
                 try await engine.call("/api/session/\(id)/prompt", method: "POST", json: body)
             }
         } catch { busy.remove(id); toast(error.localizedDescription) }
@@ -672,9 +725,11 @@ final class Store: ObservableObject {
     private var sideFor: String?
     func refreshSide() async {
         guard let dir = directory else { diffs = []; branch = nil; commands = []; return }
-        if sideFor != dir { if sideFor != nil { preview = nil }; sideFor = dir; await loadCommands() }
+        if sideFor != dir { if sideFor != nil { preview = nil }; sideFor = dir; await loadCommands(); Task { await loadAgents(); await loadConnectors() } }
         let vcs = try? await engine.data("/api/vcs", query: [("location[directory]", dir)]) as? [String: Any]
+        let was = branch
         branch = vcs?["branch"] as? String
+        if pullFor != dir || was != branch { pullFor = dir; Task { await refreshPull() } }
         do {
             let list = try await engine.data("/api/vcs/diff", query: [("location[directory]", dir), ("mode", "working")]) as? [[String: Any]] ?? []
             diffs = list.map { FileDiff(file: $0["file"] as? String ?? "", patch: $0["patch"] as? String ?? "", additions: $0["additions"] as? Int ?? 0, deletions: $0["deletions"] as? Int ?? 0, status: $0["status"] as? String ?? "modified") }
@@ -792,6 +847,7 @@ final class Store: ObservableObject {
                 guard case .tool(var t) = b else { return b }
                 if let n = d["name"] as? String { t.name = n }
                 if let i = d["input"] as? [String: Any] { t.input = i }
+                if let c = (d["metadata"] as? [String: Any])?["sessionID"] as? String { t.child = c }
                 switch type {
                 case "session.tool.input.ended":
                     if t.input.isEmpty, let s = d["text"] as? String, let j = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] { t.input = j }
@@ -805,7 +861,7 @@ final class Store: ObservableObject {
             }
         case "session.step.ended":
             if let sid, let c = d["cost"] as? Double { cost[sid, default: 0] += c }
-            if let files = d["files"] as? [String], !files.isEmpty { Task { await refreshSide() } }
+            if let files = d["files"] as? [String], !files.isEmpty { Task { await refreshSide() }; if let sid { pageChanged(for: sid) } }
         case "permission.asked":
             addAsk(d)
             if !NSApp.isActive { NSApp.dockTile.badgeLabel = "!"; NSApp.requestUserAttention(.informationalRequest) }
@@ -817,10 +873,12 @@ final class Store: ObservableObject {
 
     private func finished(_ sid: String) {
         busy.remove(sid)
-        if signedIn { Task { await refreshUsage() } }
         asks.removeAll { $0.sessionID == sid }
+        // a subagent finishing is its parent's business, not a finished turn
+        if sessions.first(where: { $0.id == sid })?.parentID != nil { return }
+        if signedIn { Task { await refreshUsage() } }
         touch(sid)
-        Task { await refreshSide() }
+        Task { await refreshSide(); await refreshPull() }
         if !NSApp.isActive { NSApp.dockTile.badgeLabel = "●" }
     }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// the right side of the window: what changed in the folder, the files in it, and a real shell
+/// the right side of the window: what changed in the folder, the files in it, a real shell, the running app and the pull request
 struct SidePane: View {
     @EnvironmentObject var store: Store
     /// folders whose shell has been opened once; it then stays alive behind the other tabs
@@ -12,6 +12,8 @@ struct SidePane: View {
                 Tab(title: "Diff", icon: "plusminus", on: store.sideTab == .diff, badge: store.diffs.isEmpty ? nil : "\(store.diffs.count)") { store.sideTab = .diff }
                 Tab(title: "Files", icon: "doc.text", on: store.sideTab == .files, badge: nil) { store.sideTab = .files }
                 Tab(title: "Terminal", icon: "terminal", on: store.sideTab == .terminal, badge: nil) { store.sideTab = .terminal }
+                Tab(title: "Preview", icon: "macwindow", on: store.sideTab == .preview, badge: nil, dot: store.directory.flatMap { store.pages[$0]?.errors ?? 0 > 0 ? Theme.red : store.servers[$0]?.running == true ? Theme.green : nil }) { store.sideTab = .preview }
+                Tab(title: store.pull.request.map { "#\($0.number)" } ?? "Pull request", icon: "pull", on: store.sideTab == .pr, badge: nil, dot: pullDot) { store.sideTab = .pr }
                 Spacer()
                 if store.sideTab == .diff {
                     if !store.diffs.isEmpty {
@@ -38,14 +40,24 @@ struct SidePane: View {
             ZStack {
                 DiffView().opacity(store.sideTab == .diff ? 1 : 0).allowsHitTesting(store.sideTab == .diff)
                 if store.sideTab == .files { FilesView() }
+                if store.sideTab == .pr { PullView() }
+                if let dir = store.directory, store.sideTab == .preview || store.pages[dir] != nil {
+                    PreviewView(page: store.page(for: dir)).id("web-" + dir).opacity(store.sideTab == .preview ? 1 : 0).allowsHitTesting(store.sideTab == .preview)
+                }
                 if let dir = store.directory, store.sideTab == .terminal || shells.contains(dir) {
                     TerminalHost(directory: dir, focused: store.sideTab == .terminal).id(dir).opacity(store.sideTab == .terminal ? 1 : 0).allowsHitTesting(store.sideTab == .terminal)
                 }
             }
         }
         .background(Theme.side)
-        .onChange(of: store.sideTab) { _, t in if t == .terminal, let d = store.directory { shells.insert(d) } }
+        .onChange(of: store.sideTab) { _, t in
+            if t == .terminal, let d = store.directory { shells.insert(d) }
+            if t == .pr { Task { await store.refreshPull() } }
+        }
         .onAppear { if store.sideTab == .terminal, let d = store.directory { shells.insert(d) } }
+    }
+    var pullDot: Color? {
+        switch store.pull.request?.verdict { case .failed: Theme.red; case .running: Theme.amber; case .passed: Theme.green; default: nil }
     }
     func confirmRevertAll() {
         let a = NSAlert()
@@ -57,19 +69,26 @@ struct SidePane: View {
     }
 }
 
+/// a tab of the side panel; five of them share a narrow strip, so only the open one spells its name out
 struct Tab: View {
-    var title: String; var icon: String; var on: Bool; var badge: String?; var tap: () -> Void
+    var title: String; var icon: String; var on: Bool; var badge: String?; var dot: Color? = nil; var tap: () -> Void
+    @State private var hover = false
     var body: some View {
         Button(action: tap) {
             HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 11))
-                Text(title).font(Theme.sans(12.5, on ? .medium : .regular))
+                Symbol(icon, size: 11)
+                    .overlay(alignment: .topTrailing) { if let dot, !on { Circle().fill(dot).frame(width: 5, height: 5).offset(x: 4, y: -3) } }
+                if on { Text(title).font(Theme.sans(12.5, .medium)).lineLimit(1).fixedSize() }
                 if let badge { Text(badge).font(Theme.sans(10, .medium)).foregroundStyle(on ? Theme.ink : Theme.mute).padding(.horizontal, 5).frame(height: 16).background(Capsule().fill(Color.white.opacity(0.08))) }
+                if on, let dot { Circle().fill(dot).frame(width: 5, height: 5) }
             }
-            .foregroundStyle(on ? Theme.ink : Theme.mute)
-            .padding(.horizontal, 10).frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(on ? Theme.selected : .clear))
-        }.buttonStyle(Quiet())
+            .foregroundStyle(on ? Theme.ink : hover ? Theme.ink2 : Theme.mute)
+            .padding(.horizontal, on ? 10 : 9).frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(on ? Theme.selected : hover ? Theme.hover : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Quiet()).help(title)
+        .onHover { hover = $0 }
     }
 }
 
@@ -78,7 +97,7 @@ struct Empty: View {
     var icon: String; var title: String; var text: String
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 22, weight: .light)).foregroundStyle(Theme.dim)
+            Symbol(icon, size: 22, weight: .light).foregroundStyle(Theme.dim)
             Text(title).font(Theme.sans(13, .medium)).foregroundStyle(Theme.ink2)
             Text(text).font(Theme.sans(12)).foregroundStyle(Theme.dim).multilineTextAlignment(.center).frame(maxWidth: 260)
         }

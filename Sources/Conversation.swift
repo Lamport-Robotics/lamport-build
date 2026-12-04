@@ -14,7 +14,7 @@ struct Conversation: View {
                 Flow()
                 VStack(spacing: 10) {
                     ForEach(store.currentAsks) { AskCard(ask: $0) }
-                    Composer()
+                    if let parent = store.currentRow?.parentID { ChildFooter(parent: parent) } else { Composer() }
                 }
                 .frame(maxWidth: 760)
                 .padding(.horizontal, 24).padding(.bottom, 18)
@@ -31,6 +31,13 @@ struct Header: View {
             if !sidebar { Color.clear.frame(width: 64) }
             Button { withAnimation(.easeOut(duration: 0.18)) { sidebar.toggle() } } label: { Image(systemName: "sidebar.left").font(.system(size: 13)).foregroundStyle(Theme.mute) }
                 .buttonStyle(Flat(pad: 6)).help("Toggle sidebar  ⌘\\")
+            if let parent = store.currentRow?.parentID {
+                Button { store.open(parent) } label: {
+                    HStack(spacing: 4) { Image(systemName: "chevron.left").font(.system(size: 9.5, weight: .semibold)); Text(store.sessions.first { $0.id == parent }?.title ?? "Back").lineLimit(1) }
+                        .font(Theme.sans(12)).foregroundStyle(Theme.mute).frame(maxWidth: 220, alignment: .leading).fixedSize()
+                }.buttonStyle(Flat(pad: 6)).help("Back to the main session")
+                Image(systemName: "person.2").font(.system(size: 11)).foregroundStyle(Theme.dim)
+            }
             Text(store.currentRow?.title ?? "New session").font(Theme.sans(13, .medium)).foregroundStyle(Theme.ink).lineLimit(1)
             if let dir = store.directory {
                 HStack(spacing: 5) {
@@ -60,6 +67,19 @@ struct Header: View {
                 Button { toggle(.terminal) } label: {
                     Image(systemName: "terminal").font(.system(size: 12)).foregroundStyle(active(.terminal) ? Theme.ink : Theme.mute)
                 }.buttonStyle(Flat(pad: 7)).help("Terminal  ⌘J")
+                Button { toggle(.preview) } label: {
+                    Image(systemName: "macwindow").font(.system(size: 12)).foregroundStyle(active(.preview) ? Theme.ink : Theme.mute)
+                }.buttonStyle(Flat(pad: 7)).help("Preview  ⇧⌘P")
+                Button { toggle(.pr) } label: {
+                    HStack(spacing: 5) {
+                        Symbol("pull", size: 12)
+                        if let p = store.pull.request {
+                            Text(verbatim: "#\(p.number)").font(Theme.sans(11.5, .medium)).monospacedDigit()
+                            if p.verdict != .none { Verdict(verdict: p.verdict, size: 11) }
+                        }
+                    }
+                    .foregroundStyle(active(.pr) ? Theme.ink : Theme.mute)
+                }.buttonStyle(Flat(pad: 7)).help("Pull request  ⇧⌘G")
             }
         }
         .padding(.leading, 12).padding(.trailing, 12)
@@ -299,7 +319,7 @@ struct AssistantView: View {
                 switch b {
                 case .thinking(_, let text, let done): Thinking(text: text, done: done)
                 case .text(_, let text): Markdown(text: text)
-                case .tool(let t): ToolView(call: t)
+                case .tool(let t): if t.isAgent { SubagentView(call: t) } else { ToolView(call: t) }
                 }
             }
         }
@@ -333,22 +353,35 @@ struct ToolView: View {
     @State private var open = false
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
-                HStack(spacing: 8) {
-                    StatusDot(status: call.status)
-                    Image(systemName: call.icon).font(.system(size: 10.5)).foregroundStyle(Theme.dim).frame(width: 14)
-                    Text(call.label).font(Theme.sans(12.5, .medium)).foregroundStyle(Theme.ink2)
-                    Text(call.subject(in: store.directory)).font(Theme.mono(11.5)).foregroundStyle(Theme.mute).lineLimit(1).truncationMode(.middle)
-                    if let e = edits, call.status == .done {
-                        Text("+\(e.new.count)").font(Theme.mono(10.5)).foregroundStyle(Theme.green)
-                        if !e.old.isEmpty { Text("−\(e.old.count)").font(Theme.mono(10.5)).foregroundStyle(Theme.red) }
+            HStack(spacing: 8) {
+                Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+                    HStack(spacing: 8) {
+                        StatusDot(status: call.status)
+                        Image(systemName: call.icon).font(.system(size: 10.5)).foregroundStyle(Theme.dim).frame(width: 14)
+                        Text(call.label).font(Theme.sans(12.5, .medium)).foregroundStyle(Theme.ink2)
+                        Text(call.subject(in: store.directory)).font(Theme.mono(11.5)).foregroundStyle(Theme.mute).lineLimit(1).truncationMode(.middle)
+                        if let e = edits, call.status == .done {
+                            Text("+\(e.new.count)").font(Theme.mono(10.5)).foregroundStyle(Theme.green)
+                            if !e.old.isEmpty { Text("−\(e.old.count)").font(Theme.mono(10.5)).foregroundStyle(Theme.red) }
+                        }
+                        Spacer(minLength: 0)
+                        if hasDetail { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.dim).rotationEffect(.degrees(open ? 90 : 0)) }
                     }
-                    Spacer(minLength: 0)
-                    if hasDetail { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.dim).rotationEffect(.degrees(open ? 90 : 0)) }
+                }.buttonStyle(Quiet())
+                if let a = address {
+                    Button { store.openPreview(a) } label: {
+                        HStack(spacing: 5) { Image(systemName: "macwindow").font(.system(size: 10)); Text(a.replacingOccurrences(of: "http://", with: "").replacingOccurrences(of: "https://", with: "")).lineLimit(1) }
+                            .font(Theme.sans(11.5, .medium)).foregroundStyle(Theme.ink2)
+                    }.buttonStyle(Flat(pad: 5)).help("Open in the preview")
                 }
-            }.buttonStyle(Quiet())
+            }
             if open, hasDetail { detail }
         }
+    }
+    /// the first address on this Mac a command printed: one press away from the preview
+    var address: String? {
+        guard call.name == "shell" || call.name == "bash", !call.output.isEmpty, call.output.count < 200_000 else { return nil }
+        return Store.addresses(in: call.output).first
     }
     var hasDetail: Bool { !call.output.isEmpty || edits != nil }
     /// the lines a write or an edit puts on disk, as removed and added lines
@@ -378,6 +411,105 @@ struct ToolView: View {
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.well))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.line))
         .padding(.leading, 18)
+    }
+}
+
+/// a task the main agent handed to a subagent: who took it, what it is doing right now, and what it brought back
+struct SubagentView: View {
+    @EnvironmentObject var store: Store
+    var call: ToolCall
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() }; load() } label: {
+                    HStack(spacing: 8) {
+                        StatusDot(status: call.status)
+                        Image(systemName: store.agents.first { $0.id == call.agent }?.icon ?? "person.2").font(.system(size: 10.5)).foregroundStyle(Theme.dim).frame(width: 14)
+                        Text(call.label).font(Theme.sans(12.5, .medium)).foregroundStyle(Theme.ink2)
+                        Text(call.subject(in: store.directory)).font(Theme.sans(12.5)).foregroundStyle(Theme.mute).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if !steps.isEmpty { Text("\(steps.count) step\(steps.count == 1 ? "" : "s")").font(Theme.sans(11)).foregroundStyle(Theme.dim).monospacedDigit() }
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.dim).rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                }.buttonStyle(Quiet())
+                if let c = call.child {
+                    Button { store.openChild(c) } label: { Image(systemName: "arrow.up.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Theme.mute) }
+                        .buttonStyle(Flat(pad: 5)).help("Open the subagent's session")
+                }
+            }
+            if running, !open, let last = steps.last {
+                HStack(spacing: 6) {
+                    Image(systemName: last.icon).font(.system(size: 9.5)).foregroundStyle(Theme.dim).frame(width: 14)
+                    Text(last.label).font(Theme.sans(11.5, .medium)).foregroundStyle(Theme.mute)
+                    Text(last.subject(in: store.directory)).font(Theme.mono(11)).foregroundStyle(Theme.dim).lineLimit(1).truncationMode(.middle)
+                }
+                .modifier(Shimmer(active: true))
+                .padding(.leading, 40).padding(.top, 6)
+                .transition(.opacity)
+            }
+            if open { detail.padding(.top, 8) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.well.opacity(open || running ? 1 : 0)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(open || running ? Theme.line : .clear))
+        .padding(.horizontal, -10)
+        .onAppear { if running { load() } }
+    }
+    var running: Bool { call.status == .pending || call.status == .running }
+    /// the tool calls the subagent has made in its own session
+    var steps: [ToolCall] {
+        guard let c = call.child, let list = store.messages[c] else { return [] }
+        return list.flatMap { m in m.blocks.compactMap { if case .tool(let t) = $0 { t } else { nil } } }
+    }
+    var report: String { call.status == .done || call.status == .failed ? Store.report(call.output) : "" }
+    func load() { if let c = call.child, store.messages[c] == nil { Task { await store.loadMessages(c) } } }
+    @ViewBuilder var detail: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let p = call.input["prompt"] as? String, !p.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Asked").font(Theme.sans(10.5, .medium)).foregroundStyle(Theme.dim)
+                    Text(p).font(Theme.sans(12)).foregroundStyle(Theme.mute).lineSpacing(2.5).lineLimit(6).textSelection(.enabled)
+                }
+            }
+            if !steps.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    if steps.count > 12 { Text("\(steps.count - 12) earlier steps").font(Theme.sans(11)).foregroundStyle(Theme.dim).padding(.leading, 18) }
+                    ForEach(steps.suffix(12)) { t in
+                        HStack(spacing: 8) {
+                            StatusDot(status: t.status)
+                            Image(systemName: t.icon).font(.system(size: 10)).foregroundStyle(Theme.dim).frame(width: 14)
+                            Text(t.label).font(Theme.sans(12, .medium)).foregroundStyle(Theme.ink2)
+                            Text(t.subject(in: store.directory)).font(Theme.mono(11)).foregroundStyle(Theme.mute).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+            }
+            if !report.isEmpty {
+                Rectangle().fill(Theme.line).frame(height: 1)
+                if call.status == .failed { Text(report).font(Theme.sans(12.5)).foregroundStyle(Theme.red).textSelection(.enabled) }
+                else { Markdown(text: report) }
+            }
+        }
+        .padding(.leading, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// under a subagent's own session: it takes no messages, the way back is one press
+struct ChildFooter: View {
+    @EnvironmentObject var store: Store
+    var parent: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.2").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+            Text(store.isBusy ? "A subagent is working in this session." : "A subagent worked in this session and reported back.").font(Theme.sans(12.5)).foregroundStyle(Theme.mute)
+            Spacer()
+            Button("Back to the main session") { store.open(parent) }.buttonStyle(Secondary()).keyboardShortcut(.escape, modifiers: [])
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.raised))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.line))
     }
 }
 
@@ -492,6 +624,8 @@ struct Suggestion: Identifiable, Equatable {
     let icon: String
     /// what replaces the token being typed
     let insert: String
+    /// set on the two rows a line starting with # offers: where the note is kept
+    var memory: MemoryScope? = nil
 }
 
 struct Composer: View {
@@ -510,7 +644,7 @@ struct Composer: View {
                     .padding(.bottom, 8)
             }
             VStack(alignment: .leading, spacing: 8) {
-                TextField(store.current == nil ? "Describe a task, ask about the code, paste an error…" : "Reply…  @ for files, / for commands", text: $text, axis: .vertical)
+                TextField(store.current == nil ? "Describe a task, ask about the code, paste an error…" : "Reply…  @ files and agents, / commands, # remember", text: $text, axis: .vertical)
                     .textFieldStyle(.plain).font(Theme.sans(13.5)).foregroundStyle(Theme.ink)
                     .lineLimit(tall ? 3...12 : 1...12)
                     .focused($focused)
@@ -551,6 +685,16 @@ struct Composer: View {
                             .font(Theme.sans(12)).foregroundStyle(Theme.mute)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.leading, 10)
+                    Button { store.customize = .connectors } label: {
+                        let on = store.connectors.filter { $0.status == .connected }.count, wants = store.connectors.contains { $0.status == .needsAuth || $0.status.isFailed }
+                        HStack(spacing: 4) {
+                            Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 10.5))
+                            if on > 0 { Text("\(on)").monospacedDigit() }
+                            if wants { Circle().fill(Theme.amber).frame(width: 5, height: 5) }
+                        }
+                        .font(Theme.sans(12)).foregroundStyle(Theme.mute)
+                    }
+                    .buttonStyle(Flat(pad: 5)).padding(.leading, 6).help("Connectors, agents and memory  ⇧⌘,")
                     Spacer()
                     if store.isBusy {
                         Button(action: store.stop) {
@@ -598,8 +742,21 @@ struct Composer: View {
         if last.contains("\n") { return nil }
         return (c, String(last.dropFirst()))
     }
+    /// a line that starts with # is a note to keep, not a message
+    var note: String? {
+        guard text.hasPrefix("#"), !text.hasPrefix("##"), !text.contains("\n") else { return nil }
+        return String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+    }
     func refreshSuggestions() {
         lookup?.cancel()
+        if let n = note {
+            let detail = n.isEmpty ? "type what the agent should keep in mind" : n
+            var rows = [Suggestion(id: "memory-all", title: "Remember for every project", detail: detail, icon: "bookmark", insert: "", memory: .everywhere)]
+            if store.directory != nil { rows.insert(Suggestion(id: "memory-here", title: "Remember for this project", detail: detail, icon: "bookmark.fill", insert: "", memory: .project), at: 0) }
+            if suggestions.map(\.id) != rows.map(\.id) { pick = 0 }
+            suggestions = rows
+            return
+        }
         guard let tok = token else { suggestions = []; return }
         pick = 0
         if tok.prefix == "/" {
@@ -607,15 +764,25 @@ struct Composer: View {
             suggestions = store.commands.filter { q.isEmpty || $0.name.lowercased().contains(q) }.prefix(8).map { Suggestion(id: $0.name, title: "/" + $0.name, detail: $0.description, icon: "command", insert: "/" + $0.name + " ") }
             return
         }
+        let q = tok.query.lowercased()
+        let agents = store.subagents.filter { q.isEmpty || $0.id.lowercased().hasPrefix(q) || $0.name.lowercased().contains(q) }.prefix(q.isEmpty ? 3 : 5)
+            .map { Suggestion(id: "agent:" + $0.id, title: "@" + $0.id, detail: $0.about.components(separatedBy: "\n").first ?? "", icon: $0.icon, insert: "@" + $0.id + " ") }
+        suggestions = agents
         lookup = Task {
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled else { return }
             let files = await store.findFiles(tok.query)
             guard !Task.isCancelled else { return }
-            suggestions = files.map { Suggestion(id: $0, title: URL(fileURLWithPath: $0).lastPathComponent, detail: $0, icon: fileIcon($0), insert: "@" + $0 + " ") }
+            suggestions = agents + files.prefix(max(3, 8 - agents.count)).map { Suggestion(id: $0, title: URL(fileURLWithPath: $0).lastPathComponent, detail: $0, icon: fileIcon($0), insert: "@" + $0 + " ") }
         }
     }
     func accept(_ s: Suggestion) {
+        if let scope = s.memory {
+            guard let n = note, !n.isEmpty else { return }
+            store.remember(n, scope: scope)
+            text = ""; suggestions = []
+            return
+        }
         var parts = text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
         if !parts.isEmpty { parts.removeLast() }
         text = (parts + [s.insert]).joined(separator: " ").replacingOccurrences(of: "  ", with: " ")
@@ -631,8 +798,8 @@ struct SuggestionList: View {
                 Button { choose(s) } label: {
                     HStack(spacing: 9) {
                         Image(systemName: s.icon).font(.system(size: 11)).foregroundStyle(Theme.dim).frame(width: 14)
-                        Text(s.title).font(s.title.hasPrefix("/") ? Theme.mono(12) : Theme.sans(12.5)).foregroundStyle(Theme.ink)
-                        Text(s.detail).font(s.title.hasPrefix("/") ? Theme.sans(12) : Theme.mono(11)).foregroundStyle(Theme.mute).lineLimit(1).truncationMode(.middle)
+                        Text(s.title).font(s.title.hasPrefix("/") || s.title.hasPrefix("@") ? Theme.mono(12) : Theme.sans(12.5)).foregroundStyle(Theme.ink)
+                        Text(s.detail).font(s.title.hasPrefix("/") || s.title.hasPrefix("@") || s.memory != nil ? Theme.sans(12) : Theme.mono(11)).foregroundStyle(Theme.mute).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         if i == pick { Keys(keys: "↩") }
                     }
